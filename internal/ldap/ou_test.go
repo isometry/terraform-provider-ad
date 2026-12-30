@@ -1063,3 +1063,64 @@ func TestOUManager_EntryToOU_NilEntry(t *testing.T) {
 // string-construction function that never calls the LDAP client) and
 // asserted only that building 10 DNs took less than 100ms. Its actual
 // coverage is subsumed by TestOUManager_BuildOUDN.
+
+// hasDACLSDFlags reports whether the request carries the SD_FLAGS control
+// asking for the DACL. Without it AD does not return nTSecurityDescriptor to
+// non-privileged accounts, and Protected is always read as false.
+func hasDACLSDFlags(req *SearchRequest) bool {
+	for _, c := range req.Controls {
+		if sd, ok := c.(*ldap.ControlMicrosoftSDFlags); ok {
+			return sd.ControlValue == int32(SDFlagsDACLSecurityInformation) && !sd.Criticality
+		}
+	}
+	return false
+}
+
+func TestOUManager_Reads_RequestSDFlagsControl(t *testing.T) {
+	testGUID := "12345678-1234-1234-1234-123456789012"
+	guidBytes := []byte{0x12, 0x34, 0x56, 0x78, 0x12, 0x34, 0x12, 0x34, 0x12, 0x34, 0x12, 0x34, 0x56, 0x78, 0x90, 0x12}
+	entry := &ldap.Entry{
+		DN: "OU=TestOU,dc=example,dc=com",
+		Attributes: []*ldap.EntryAttribute{
+			{Name: "objectGUID", Values: []string{string(guidBytes)}, ByteValues: [][]byte{guidBytes}},
+			{Name: "ou", Values: []string{"TestOU"}},
+			{Name: "nTSecurityDescriptor", ByteValues: [][]byte{buildTestSecurityDescriptor(t)}},
+		},
+	}
+	result := &SearchResult{Entries: []*ldap.Entry{entry}, Total: 1}
+
+	tests := []struct {
+		name string
+		call string // client method the manager is expected to use
+		run  func(m *OUManager) ([]*OU, error)
+	}{
+		{"GetOU", "Search", func(m *OUManager) ([]*OU, error) {
+			ou, err := m.GetOU(testGUID)
+			return []*OU{ou}, err
+		}},
+		{"GetOUByDN", "Search", func(m *OUManager) ([]*OU, error) {
+			ou, err := m.GetOUByDN("OU=TestOU,dc=example,dc=com")
+			return []*OU{ou}, err
+		}},
+		{"SearchOUs", "SearchWithPaging", func(m *OUManager) ([]*OU, error) {
+			return m.SearchOUs("dc=example,dc=com", "")
+		}},
+		{"GetOUChildren", "Search", func(m *OUManager) ([]*OU, error) {
+			return m.GetOUChildren(t.Context(), "OU=Parent,dc=example,dc=com")
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := &MockOUClient{}
+			manager := NewOUManager(t.Context(), client, "dc=example,dc=com")
+			client.On(tt.call, mock.Anything, mock.MatchedBy(hasDACLSDFlags)).Return(result, nil)
+
+			ous, err := tt.run(manager)
+
+			require.NoError(t, err)
+			require.Len(t, ous, 1)
+			assert.True(t, ous[0].Protected, "descriptor returned for the request must be used to compute Protected")
+			client.AssertExpectations(t)
+		})
+	}
+}

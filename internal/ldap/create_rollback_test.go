@@ -102,8 +102,12 @@ func TestRollbackCreate_OUProtectedRemovesProtectionBeforeDelete(t *testing.T) {
 		{Name: "ou", Values: []string{"TestOU"}},
 	}}}}
 
-	withSD := mock.MatchedBy(func(r *SearchRequest) bool { return len(r.Controls) > 0 })
-	plain := mock.MatchedBy(func(r *SearchRequest) bool { return len(r.Controls) == 0 })
+	// SetOUProtection reads only the descriptor; regular OU reads ask for the full attribute set.
+	isSDOnly := func(r *SearchRequest) bool {
+		return len(r.Attributes) == 1 && r.Attributes[0] == "nTSecurityDescriptor"
+	}
+	withSD := mock.MatchedBy(isSDOnly)
+	plain := mock.MatchedBy(func(r *SearchRequest) bool { return !isSDOnly(r) })
 
 	var order []string
 	mc.On("Add", mock.Anything, mock.Anything).Return(nil).Once()
