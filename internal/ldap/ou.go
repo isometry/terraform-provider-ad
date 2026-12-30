@@ -90,6 +90,19 @@ func (om *OUManager) getAllOUAttributes() []string {
 	}
 }
 
+// readSDControls returns the controls every OU read must send so that Active
+// Directory returns nTSecurityDescriptor, which Protected is computed from.
+// Without LDAP_SERVER_SD_FLAGS_OID, AD does not return the descriptor to a
+// delegated (non-privileged) account, so such an account always read
+// Protected=false. Only the DACL is requested. The control is not critical, so
+// a server that does not implement it still answers the search.
+func readSDControls() []ldap.Control {
+	return []ldap.Control{&ldap.ControlMicrosoftSDFlags{
+		Criticality:  false,
+		ControlValue: int32(SDFlagsDACLSecurityInformation),
+	}}
+}
+
 // BuildOUDN constructs a proper Distinguished Name for an OU.
 func (om *OUManager) BuildOUDN(name, parentDN string) string {
 	// Escape special characters in the OU name for LDAP
@@ -199,6 +212,7 @@ func (om *OUManager) GetOU(guid string) (*OU, error) {
 	// Expand attributes to include all OU-relevant fields
 	searchReq.Attributes = om.getAllOUAttributes()
 	searchReq.TimeLimit = om.timeout
+	searchReq.Controls = readSDControls()
 
 	// Add the organizationalUnit filter
 	searchReq.Filter = fmt.Sprintf("(&(objectClass=organizationalUnit)%s)", searchReq.Filter)
@@ -238,6 +252,7 @@ func (om *OUManager) getOUByDN(dn string) (*OU, error) {
 		Attributes: om.getAllOUAttributes(),
 		SizeLimit:  1,
 		TimeLimit:  om.timeout,
+		Controls:   readSDControls(),
 	}
 
 	result, err := om.client.Search(om.ctx, searchReq)
@@ -571,6 +586,7 @@ func (om *OUManager) SearchOUs(baseDN string, filter string) ([]*OU, error) {
 		Filter:     filter,
 		Attributes: om.getAllOUAttributes(),
 		TimeLimit:  om.timeout,
+		Controls:   readSDControls(),
 	}
 
 	result, err := om.client.SearchWithPaging(om.ctx, searchReq)
@@ -603,6 +619,7 @@ func (om *OUManager) GetOUChildren(ctx context.Context, ouDN string) ([]*OU, err
 		Filter:     "(objectClass=organizationalUnit)",
 		Attributes: om.getAllOUAttributes(),
 		TimeLimit:  om.timeout,
+		Controls:   readSDControls(),
 	}
 
 	result, err := om.client.Search(om.ctx, searchReq)
